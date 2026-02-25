@@ -57,7 +57,7 @@ async function isUserDefinedWorker(workerDir: string): Promise<boolean> {
 function createDefaultChainConfig(): WorkerChainConfig {
   return {
     upstreamImport: '',
-    fallbackCode: 'return env.ASSETS.fetch(request);',
+    fallbackCode: '',
   };
 }
 
@@ -85,10 +85,6 @@ async function prepareWorkerChain(
 
   return {
     upstreamImport: `import cloudflareStaticUpstream from "./${UPSTREAM_WORKER_FILENAME}";`,
-    fallbackCode: `
-    if (cloudflareStaticUpstream && cloudflareStaticUpstream.fetch) {
-      return cloudflareStaticUpstream.fetch(request, env, ctx);
-    }
-    return env.ASSETS.fetch(request);`,
+    fallbackCode: '',
   };
 }
