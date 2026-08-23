@@ -1,11 +1,11 @@
 ---
-import { getCollection, type CollectionEntry } from 'astro:content';
+import { getCollection, render, type CollectionEntry } from 'astro:content';
 
 export async function getStaticPaths() {
-  const gameEntries = await getCollection('staticCollection');
+  const entries = await getCollection('staticCollection');
 
-  return gameEntries.map(entry => ({
-    params: { slug: entry.slug },
+  return entries.map((entry) => ({
+    params: { slug: entry.id },
     props: { entry },
   }));
 }
@@ -15,11 +15,10 @@ interface Props {
 }
 
 const { entry } = Astro.props;
-const { Content } = await entry.render();
+const { Content } = await render(entry);
 ---
 
-<h1>{entry.data.name} - {entry.slug}</h1>
-
+<h1>{entry.data.name} - {entry.id}</h1>
 
 <h3>{entry.data.description || 'No description'}</h3>
 

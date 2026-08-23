@@ -11,8 +11,7 @@
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "^12.6.11",
-    "astro": "^5.0.0",
+    "astro": "^7.0.0",
     "astro-cloudflare-pages-static": "file:.."
   },
   "devDependencies": {

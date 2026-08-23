@@ -1,155 +1,133 @@
 # astro-cloudflare-pages-static
 
-An Astro integration for client-side dynamic routes with Cloudflare Pages.
+An Astro integration for client-side dynamic routes on Cloudflare Pages.
 
-Without this integration, Astro [dynamic routes](https://docs.astro.build/en/guides/routing/#static-ssg-mode) are only supported two scenarios:
+Without this integration, static-output Astro dynamic routes only work if you itemize every path with `getStaticPaths()`, or you switch to server-side rendering. This integration offers a third option: keep `output: 'static'` and serve one pre-rendered HTML shell per dynamic route, rewritten at the edge by a minimal Pages Function.
 
-1. Itemizing every path using `getStaticPaths()`
-2. Using server-side rendering without itemizing every path
+The result behaves like SvelteKit's `adapter-static` fallback routing, but per-route: real `.astro` pages, full styling and prerendering, and parameterized URLs (`/users/42`, `/docs/a/b/c`) that never enumerate every value at build time.
 
-This integration offers a third option: Using static rendering without itemizing every path.
-This enables lightweight routing similar to SvelteKit's adapter-static, serving the same HTML shell for dynamic paths and handling content client-side.
+## How it works
 
-By making use of [Cloudflare Pages Functions](https://developers.cloudflare.com/pages/functions/get-started/) exclusively for lightweight routing, cost, execution time and complexity remains minimal.
-Compared to full SSR, this approach is **significantly cheaper** (invoking functions only for routing) and **faster** (sub-1ms latency for hot starts), making it ideal for SaaS dashboards and other dynamic routes that can tolerate loading progressively.
-
-All pages in your Astro project remain rendered statically, while benefiting from some server-side rendering features (such as dynamic path pre-rendering).
-
-## Features
-
-- 🚀 **Automatic Route Detection** - Uses [standard Astro `[param]` syntax](https://docs.astro.build/en/guides/routing/#on-demand-dynamic-routes)
-- 📦 **Zero Config** - Works out of the box
-- 🪄 **Auto-Injection** - Automatically handles `getStaticPaths` for you
-- 🎨 **Real Astro Pages** - Your dynamic routes are actual `.astro` files with full styling and pre-rendering
-- 🔧 **Client-Side First** - Serves pre-rendered HTML shell, you handle data fetching in the browser
-- 🌐 **Dev Mode Support** - No Wrangler needed during development
-- ⚡ **Lightweight** - Generates minimal Cloudflare Worker code (typically <1ms execution time)
+1. At build time, pages under `src/pages/**/[param].astro` that do **not** export `getStaticPaths` get one injected automatically, returning a placeholder param (e.g. `id: "__ACPS_id__"`). Astro renders a single shell page per route.
+2. The integration emits `_worker.js/` into `dist/`: a thin entry plus a dependency-free router module. It also writes `_routes.json`, scoped so **only** the dynamic route families invoke the worker; everything else is served as free static assets.
+3. At request time the worker matches the pathname against the route table, fetches the shell through the platform `ASSETS` binding, substitutes decoded parameters (HTML-escaped), and returns the response in about a millisecond.
+4. A machine-readable `acps-manifest.json` describes everything that was emitted, for integrations that compose on top.
 
 ## Installation
+
+Requires Astro 5 or newer (route discovery uses the `astro:routes:resolved` hook); tested against Astro 7.
 
 ```bash
 npm install astro-cloudflare-pages-static
 ```
 
-## Usage
-
-### 1. Add to Astro Config
-
 ```js
 // astro.config.mjs
-import { defineConfig } from 'astro';
-import cloudflare from "@astrojs/cloudflare";
+import { defineConfig } from 'astro/config';
 import cloudflarePagesStatic from 'astro-cloudflare-pages-static';
 
 export default defineConfig({
   output: 'static',
-  adapter: cloudflare(), // optional
-  integrations: [
-    cloudflarePagesStatic()
-  ]
+  integrations: [cloudflarePagesStatic()],
 });
 ```
 
-### 2. Create Dynamic Routes
-
-Just like using Astro with server-side rendering, creating routes is as simple as naming a file or folder `[slug].astro` or `[...slug].astro`.
-
-You can access route parameters using `Astro.params`:
-
-```astro
-<!-- src/pages/user/[id].astro -->
----
-import Layout from '../../layouts/Layout.astro';
-const { id } = Astro.params;
----
-
-<Layout title={`User ${id}`}>
-  <div id="app">
-    <p>Loading user {id}...</p>
-  </div>
-  
-  <script define:vars={{ id }}>
-    // Fetch your data client-side
-    async function loadUser() {
-      const response = await fetch(`/api/users/${id}`);
-      const user = await response.json();
-      
-      // Render your content
-      document.getElementById('app').innerHTML = `
-        <h1>${user.name}</h1>
-        <p>User ID: ${id}</p>
-      `;
-    }
-    
-    loadUser();
-  </script>
-</Layout>
-```
-
-### 3. Build and Deploy
-
-```bash
-npm run build
-# Deploy dist/ to Cloudflare Pages
-```
-
-## Cloudflare Adapter Compatibility
-
-This integration is designed for **static output** with client-side routing.
-When used with `@astrojs/cloudflare` adapter `output: 'static'` configuration **must be used**.
-
-If you are using server-side rendering (`output: 'server'`) this integration is redundant, dynamic pages already work for you.
-
-## Security Considerations
-
-This integration works cheaply by using simple regex string replacement.
-While cost effective, only light content sanitation is done (escaping basic HTML tokens).
-Use caution when working with parameter values as they are user generated content, do **not** use them for `innerHTML` without sanitizing first.
-
-## API
+Deploy `dist/` with `wrangler pages deploy dist`. Do not add `@astrojs/cloudflare`; that adapter targets Workers SSR and conflicts with this deployment model.
 
 ### Options
 
-```typescript
-interface DynamicRoutesOptions {
-  // Additional paths to exclude from routing
-  excludePaths?: string[];
+| Option | Type | Description |
+| --- | --- | --- |
+| `excludePaths` | `string[]` | Extra `_routes.json` exclude rules (e.g. `['/social-cards/*']`). Shells are always excluded automatically. |
+| `includePaths` | `string[]` | Extra include rules merged into `_routes.json`, for outer workers that must run on additional routes. |
+
+## Emitted artifacts
+
+| Artifact | Purpose |
+| --- | --- |
+| `_worker.js/index.js` | Generated entry: calls `createRouter(ROUTES)` with the build-time route table. |
+| `_worker.js/router.js` | The bundled runtime (see below). Stable import target. |
+| `_routes.json` | Narrow include rules (one wildcard per dynamic route family) plus shell excludes. Validated against Pages limits: 100 rules max, non-empty includes, no overlapping splat/exact rules. |
+| `acps-manifest.json` | Versioned contract: routes with patterns/shell paths/params, final include/exclude sets, base path. |
+
+## Composing other workers
+
+v2 is designed to be wrapped. Instead of editing generated files or chaining via `_worker.js` detection, register an integration **after** this one and rewrite the entry around the stable router module:
+
+```ts
+// your-integration.ts (runs in astro:build:done, after astro-cloudflare-pages-static)
+import fs from 'node:fs/promises';
+import type { AstroIntegration } from 'astro';
+
+export function myNegotiation(): AstroIntegration {
+  return {
+    name: 'my-negotiation',
+    hooks: {
+      'astro:build:done': async ({ dir, logger }) => {
+        const dist = new URL('.', dir);
+        const entry = new URL('_worker.js/index.js', dist);
+
+        // Read acps-manifest.json for route/include data instead of
+        // reverse-engineering _routes.json. Its `routes` entries are
+        // exactly the RuntimeRoute shape createRouter() consumes.
+        const manifest = JSON.parse(
+          await fs.readFile(new URL('acps-manifest.json', dist), 'utf8'),
+        );
+
+        await fs.writeFile(
+          entry,
+          `import { createRouter } from './router.js';
+import { negotiate } from './negotiate.js';
+
+const ROUTES = ${JSON.stringify(manifest.routes)};
+const router = createRouter(ROUTES);
+
+export default {
+  async fetch(request, env, ctx) {
+    if (await negotiate.canHandle(request)) return negotiate.serve(request, env);
+    return router.fetch(request, env, ctx);
+  },
+};
+`,
+        );
+        logger.info('my-negotiation installed');
+      },
+    },
+  };
 }
 ```
 
-## Examples
+The generated `_worker.js/index.js` follows this same shape (`createRouter(ROUTES)` over the embedded table), so a wrapper simply regenerates it with its own logic around the call. Register wrapper integrations **after** this one so their `astro:build:done` runs later.
 
-You can find a complete working example in the [examples/](./examples/) directory.
+For TypeScript consumers, `import { createRouter } from 'astro-cloudflare-pages-static/runtime'` exposes the same module that ships inside `_worker.js/router.js`.
 
-```bash
-cd examples
-npm install
-npm run dev
-```
+Use `includePaths` when your outer worker needs invocations beyond the dynamic families (e.g. content negotiation over static blog posts); the integration merges and validates them into `_routes.json`.
 
-## Advanced Features
+## Development
 
-### Worker Chaining
+`astro dev` works without Wrangler. Requesting `/users/42` serves the dev-compiled shell with substituted parameters via a small middleware, mirroring production behavior.
 
-If you have an existing `_worker.js` in your project, this integration will automatically chain it in the `dist` directory.
-This allows you to combine multiple Cloudflare Workers.
+Note: adding or removing dynamic route files mid-dev requires restarting the dev server for routing to pick them up.
 
-*This behavior is experimental, if you have issues open an issue containing a minimal reproduction.*
+## Migrating from 1.x
 
-### Excluding Paths
+- Peer range is now `astro ^5 || ^6 || ^7`.
+- Worker generation moved from Vite `closeBundle` to `astro:build:done`. Integrations that wrap this one should use `astro:build:done` and register after it.
+- Experimental "chain an existing `_worker.js`" support was removed. Wrap the emitted entry as shown above instead; `GENERATED_FILE_MARKER` sniffing is no longer part of the contract.
+- `_routes.json` now contains only the dynamic families (plus your `includePaths`), not `/*`. Sites typically see a large drop in billed function invocations.
+- The generated route table serializes patterns under the key `pattern` (was internal). Downstream parsers should read `acps-manifest.json`.
+- HTML escaping no longer escapes `/` or `\`; URLs placed in `href`/`src` stay intact.
 
-Additional paths to [avoid running Cloudflare Pages Functions](https://developers.cloudflare.com/pages/functions/routing/#create-a-_routesjson-file):
+## Limitations and security
 
-```javascript
-cloudflarePagesStatic({
-  excludePaths: ['/api/*', '/admin/*']
-})
-```
+- Substitution is plain text replacement of `__ACPS_<name>__` tokens. Parameter names must match `\w+`.
+- Values are HTML-escaped (`& < > " '`). They are **not** safe for JavaScript contexts: avoid interpolating `Astro.params` values into inline scripts before substitution; read params client-side from the DOM or `location` instead.
+- Dynamic endpoints (`src/pages/api/[x].ts`) are not managed; export your own `getStaticPaths` for those.
+- Responses are sent with `Cache-Control: public, max-age=0, must-revalidate`; shells are per-parameter and must not be CDN-cached.
+- A rest-param route only matches at least one segment; `/docs` itself needs its own page or redirect.
 
-## Limitations
+See `examples/` for a runnable Astro 7 project covering single params, multiple params, and rest params.
 
-This integration relies on string replacement of an "encoded" static parameter stub at the edge.
-If you modify the parameter string in your pre-rendered component logic, the parameter will not be correctly replaced until client-side hydration completes.
+## License
 
-To avoid this, delay manipulation of the parameter value until client-side render.
-Or better yet, use CSS to visually manipulate the parameter value while maintaining the full source.
+MIT
